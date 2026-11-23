@@ -20,6 +20,7 @@ import { createPrismaEntityDeletionService } from './admin/entity-deletion.js'
 import { createPrismaImageService } from './images.js'
 import { createPrismaEditorialSuggestionService } from './editorial-suggestions.js'
 import { createPrismaPublicationBatchService } from './admin/publication-batch.js'
+import { queueLoreAnnouncements, readDiscordLoreConfig, startDiscordLoreWorker } from './discord-lore.js'
 
 config({ path: resolve(import.meta.dirname, '../../../.env'), quiet: true })
 
@@ -30,6 +31,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const authConfig = readAuthConfig()
+const loreConfig = readDiscordLoreConfig()
+const announce = loreConfig ? queueLoreAnnouncements : undefined
 const prisma = createPrismaClient()
 const references = createPrismaReferenceService(prisma)
 const graph = createPrismaGraphStore(prisma, references)
@@ -40,7 +43,7 @@ const app = createApp(createPrismaStore(prisma), {
     discord: createDiscordOAuth(authConfig),
   },
   admin: createPrismaAdminStore(prisma),
-  editorial: createPrismaEditorialService(prisma),
+  editorial: createPrismaEditorialService(prisma, announce),
   manual: createPrismaManualService(prisma),
   manualRelations: createPrismaManualRelationService(prisma),
   evidenceAdd: createPrismaEvidenceAddService(prisma),
@@ -48,23 +51,27 @@ const app = createApp(createPrismaStore(prisma), {
   graph,
   references,
   qualification: createPrismaQualificationService(prisma),
-  deletion: createPrismaEntityDeletionService(prisma),
+  deletion: createPrismaEntityDeletionService(prisma, announce),
   images: createPrismaImageService(prisma),
-  suggestions: createPrismaEditorialSuggestionService(prisma),
-  publication: createPrismaPublicationBatchService(prisma),
+  suggestions: createPrismaEditorialSuggestionService(prisma, announce),
+  publication: createPrismaPublicationBatchService(prisma, announce),
   ingestion: createPrismaIngestionAdminStore(prisma),
 }, graph, references)
 const server = app.listen(port, () => {
   console.log(`Hesta Codex API listening on http://localhost:${port}`)
 })
+const stopLoreWorker = loreConfig ? startDiscordLoreWorker(prisma, loreConfig) : undefined
 
 let shuttingDown = false
 async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
   try {
-    await new Promise<void>((resolve, reject) => {
+    await Promise.allSettled([stopLoreWorker?.(), new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
+    })]).then(results => {
+      const rejected = results.find(result => result.status === 'rejected')
+      if (rejected) throw rejected.reason
     })
   } catch {
     console.error('Hesta Codex API shutdown failed')

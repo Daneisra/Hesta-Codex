@@ -5,6 +5,7 @@ import { Prisma, type PrismaClient } from '../prisma-client/client.ts'
 import { editorialSelect, EditorialError, publishEditorialInTransaction, changeEditorialVisibilityInTransaction } from './editorial.js'
 import { publishRelationInTransaction, changeRelationVisibilityInTransaction } from './provenance.js'
 import { editorialFieldsSchema } from './validation.js'
+import type { LoreAnnouncementWriter, LoreChange } from '../discord-lore.js'
 
 export interface PublicationBatchService {
   candidates(): Promise<PublicationCandidate[]>
@@ -16,7 +17,7 @@ const evidenceSelect = { select: { id: true, updatedAt: true, source: { select: 
 const stale = () => new EditorialError(409, 'PUBLICATION_MODIFIED', 'Le bilan a changé. Recalculez-le et vérifiez-le avant de confirmer.')
 const oversized = () => new EditorialError(503, 'PUBLICATION_LIMIT', 'Sélection trop volumineuse pour cette opération. Réduisez-la ; aucune modification effectuée.')
 
-export function createPrismaPublicationBatchService(prisma: PrismaClient): PublicationBatchService {
+export function createPrismaPublicationBatchService(prisma: PrismaClient, announce?: LoreAnnouncementWriter): PublicationBatchService {
   async function prepare(tx: Prisma.TransactionClient, input: PublicationSelection) {
     const targetVisibility = input.targetVisibility
     const ids = [...input.entityIds].map(id => id.toLowerCase()).sort()
@@ -122,16 +123,18 @@ export function createPrismaPublicationBatchService(prisma: PrismaClient): Publi
           }
           const readyEntities = new Set(preview.entities.filter(row => row.outcome === 'READY').map(row => row.id))
           const readyRelations = new Set(preview.relations.filter(row => row.outcome === 'READY').map(row => row.id))
+          const changes = announce ? [] as LoreChange[] : undefined
           for (const row of rows) if (readyEntities.has(row.id)) {
-            if (input.targetVisibility !== undefined) await changeEditorialVisibilityInTransaction(tx, row.id, row.updatedAt.toISOString(), input.targetVisibility, author)
+            if (input.targetVisibility !== undefined) await changeEditorialVisibilityInTransaction(tx, row.id, row.updatedAt.toISOString(), input.targetVisibility, author, changes)
             else await publishEditorialInTransaction(tx, row.slug, {
               expectedUpdatedAt: row.updatedAt.toISOString(), revisionMessage: 'Validation groupée des fiches ; visibilités conservées.',
-            }, author)
+            }, author, changes)
           }
           for (const row of relationRows) if (readyRelations.has(row.id)) {
             if (input.targetVisibility !== undefined) await changeRelationVisibilityInTransaction(tx, row.id, row.updatedAt.toISOString(), input.targetVisibility)
             else await publishRelationInTransaction(tx, row.id, { expectedUpdatedAt: row.updatedAt.toISOString() })
           }
+          if (announce && changes?.length) await announce(tx, changes, true)
           return { entities: readyEntities.size, relations: readyRelations.size }
         }, { isolationLevel: 'Serializable', timeout: 60000 })
       } catch (error) {

@@ -16,6 +16,8 @@ import { createApp } from './app.js'
 import { readAuthConfig } from './auth/config.js'
 import { sessionHash, sessionCookieName } from './auth/session.js'
 import type { PublicationSelection } from '@hesta-codex/shared'
+import { createPrismaEntityDeletionService } from './admin/entity-deletion.js'
+import { deliverNextLoreAnnouncement, formatLoreAnnouncement, queueLoreAnnouncements, readDiscordLoreConfig, type LoreChange } from './discord-lore.js'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, stamp = new Date('2026-01-01T00:00:00Z')
 const db = new PGlite(), socket = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0, maxConnections: 1 })
@@ -53,6 +55,7 @@ before(async () => {
   await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string'); base = `http://127.0.0.1:${address.port}`
 })
 beforeEach(async () => {
+  await prisma.discordLoreAnnouncement.deleteMany()
   await db.exec('DROP TRIGGER IF EXISTS publication_failure ON "Relation"; DROP TRIGGER IF EXISTS publication_failure ON "Revision"; TRUNCATE "Entity", "Source", "IngestionBatch" CASCADE;')
   await prisma.entity.createMany({ data: Array.from({ length: 7 }, (_, index) => ({ id: id(index + 1), slug: `fictive-${index + 1}`,
     title: index === 6 ? '' : `Fiche fictive ${index + 1}`, kind: 'CONCEPT' as const, bodyMarkdown: 'Texte **fictif** original.',
@@ -65,6 +68,128 @@ beforeEach(async () => {
   await relation(101, 1, 2); await relation(102, 2, 4); await relation(103, 1, 3)
 })
 after(async () => { server?.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await prisma?.$disconnect(); await socket.stop(); await db.close() })
+
+const discordEnv = {
+  DISCORD_LORE_WEBHOOK_URL: 'https://discord.com/api/webhooks/111111111111111111/fictitious-webhook-token-for-tests',
+  DISCORD_LORE_PUBLIC_ORIGIN: 'https://codex.example.test',
+  DISCORD_LORE_UPDATE_ROLE_ID: '222222222222222222',
+}
+const discordConfig = readDiscordLoreConfig(discordEnv)!
+const announcements = () => prisma.discordLoreAnnouncement.findMany({ orderBy: { id: 'asc' } })
+const readChanges = (row: Awaited<ReturnType<typeof announcements>>[number]) => row.changes as unknown as LoreChange[]
+
+test('Discord delivery is opt-in, validates its destination and never prints an invalid token', () => {
+  assert.equal(readDiscordLoreConfig({}), undefined)
+  assert.equal(discordConfig.webhookUrl.search, '?wait=true')
+  assert.throws(() => readDiscordLoreConfig({
+    ...discordEnv, DISCORD_LORE_WEBHOOK_URL: 'https://discord.com.example.test/secret-test-token',
+  }), { message: 'DISCORD_LORE_WEBHOOK_URL doit être une URL de webhook Discord valide.' })
+  assert.throws(() => readDiscordLoreConfig({ ...discordEnv, DISCORD_LORE_PUBLIC_ORIGIN: 'https://codex.example.test/admin' }),
+    { message: 'DISCORD_LORE_PUBLIC_ORIGIN doit être une origine HTTPS du Codex.' })
+})
+
+test('editorial lifecycle queues only public changes with the prior public title on withdrawal', async () => {
+  const editorial = createPrismaEditorialService(prisma, queueLoreAnnouncements)
+  const deletion = createPrismaEntityDeletionService(prisma, queueLoreAnnouncements)
+  async function patch(visibility: 'GM' | 'PUBLIC', title: string, kind: 'ARTIFACT' | 'RUNE', bodyMarkdown = 'Corps de test') {
+    const current = await prisma.entity.findUniqueOrThrow({ where: { id: id(1) } })
+    return editorial.patch(current.slug, { expectedUpdatedAt: current.updatedAt.toISOString(),
+      title, kind, bodyMarkdown, summary: 'Résumé de test', aliases: [], tags: [], placeKind: null, visibility }, author)
+  }
+  const proposed = await patch('PUBLIC', 'Titre fictif', 'ARTIFACT')
+  assert.equal((await announcements()).length, 0)
+  const published = await editorial.publish(proposed.slug, { expectedUpdatedAt: proposed.updatedAt }, author)
+  await patch('PUBLIC', 'Titre fictif', 'ARTIFACT')
+  assert.equal((await announcements()).length, 1)
+  await patch('PUBLIC', 'Titre fictif', 'ARTIFACT', 'Texte public modifié')
+  const moved = await patch('PUBLIC', 'Titre fictif', 'RUNE')
+  await editorial.unpublish(moved.slug, { expectedUpdatedAt: moved.updatedAt }, author)
+  const republished = await prisma.entity.findUniqueOrThrow({ where: { id: id(1) } })
+  await editorial.publish(republished.slug, { expectedUpdatedAt: republished.updatedAt.toISOString() }, author)
+  await patch('GM', 'Titre MJ à exclure', 'ARTIFACT')
+  const privatePlan = await deletion.preview(published.slug)
+  await deletion.remove(privatePlan.slug, { ...privatePlan, entityId: privatePlan.id, confirm: true })
+  const rows = await announcements(), events = rows.flatMap(readChanges)
+  assert.deepEqual(events.map(change => change.action), ['added', 'updated', 'moved', 'withdrawn', 'added', 'withdrawn'])
+  assert.ok(events.every(change => change.title === 'Titre fictif'))
+  assert.equal(events[2]!.previousCategory, 'Artefacts')
+  assert.equal(events[5]!.kind, 'RUNE')
+  assert.ok(rows.every(row => !row.pingRole))
+  assert.ok(events.every(change => !('summary' in change) && !('bodyMarkdown' in change)))
+})
+
+test('grouped public visibility queues one recap and a rolled back edit queues nothing', async () => {
+  await prisma.entity.updateMany({ where: { id: { in: selection.entityIds } }, data: { status: 'PUBLISHED', publishedAt: stamp } })
+  const batch = createPrismaPublicationBatchService(prisma, queueLoreAnnouncements)
+  const input = { ...selection, targetVisibility: 'PUBLIC' as const, includeRelations: false }
+  const plan = await batch.preview(input)
+  assert.equal((await announcements()).length, 0)
+  await batch.apply({ ...input, fingerprint: plan.fingerprint, confirm: true, confirmPublic: true }, author)
+  const [job] = await announcements()
+  assert.deepEqual(readChanges(job!).map(({ action }) => action), ['added', 'added'])
+  assert.equal(job!.pingRole, true)
+
+  const failing = createPrismaEntityDeletionService(prisma, async (tx, changes) => {
+    await queueLoreAnnouncements(tx, changes)
+    throw new Error('Échec simulé')
+  })
+  const deletion = await failing.preview('fictive-1')
+  const request = { entityId: deletion.id, fingerprint: deletion.fingerprint, confirm: true as const }
+  await assert.rejects(failing.remove(deletion.slug, request), /Échec simulé/)
+  assert.equal((await announcements()).length, 1)
+  assert.equal(await prisma.entity.count({ where: { id: deletion.id } }), 1)
+  await createPrismaEntityDeletionService(prisma, queueLoreAnnouncements).remove(deletion.slug, request)
+  const rows = await announcements()
+  assert.equal(readChanges(rows[1]!)[0]!.action, 'deleted')
+  assert.match(formatLoreAnnouncement(readChanges(rows[1]!), discordConfig.publicOrigin).content, /Fiche fictive 1 — fiche supprimée/)
+  assert.ok(!formatLoreAnnouncement(readChanges(rows[1]!), discordConfig.publicOrigin).content.includes('/fiches/'))
+})
+
+test('Discord message limits keep all entries and only the first part may ping the configured role', async () => {
+  const changes = Array.from({ length: 30 }, (_, index): LoreChange => ({
+    id: id(index + 1), slug: 'z'.repeat(198) + index, title: '_(👋)[@everyone]'.repeat(20), action: 'added', kind: 'RUNE', placeKind: null,
+  }))
+  await prisma.$transaction(tx => queueLoreAnnouncements(tx, changes, true))
+  const rows = await announcements()
+  assert.ok(rows.length > 1)
+  assert.equal(rows.flatMap(readChanges).length, changes.length)
+  assert.equal(rows.filter(row => row.pingRole).length, 1)
+  for (const row of rows) {
+    const payload = formatLoreAnnouncement(readChanges(row), discordConfig.publicOrigin, row.pingRole ? discordConfig.role : undefined)
+    assert.ok(payload.content.length <= 2000)
+    assert.ok(!payload.content.includes('@everyone'))
+    assert.deepEqual(payload.allowed_mentions, { parse: [], roles: row.pingRole ? [discordConfig.role] : [] })
+  }
+})
+
+test('dispatch skips newly private fiches, respects Discord rate limits and removes confirmed sends', async () => {
+  await prisma.entity.updateMany({ where: { id: { in: selection.entityIds } }, data: { status: 'PUBLISHED', publishedAt: stamp } })
+  const batch = createPrismaPublicationBatchService(prisma, queueLoreAnnouncements)
+  const input = { ...selection, targetVisibility: 'PUBLIC' as const, includeRelations: false }
+  await batch.apply({ ...input, fingerprint: (await batch.preview(input)).fingerprint, confirm: true, confirmPublic: true }, author)
+  await prisma.entity.update({ where: { id: id(2) }, data: { visibility: 'GM' } })
+  const messages: string[] = []
+  const send: typeof fetch = async (url, request) => {
+    assert.equal(String(url), String(discordConfig.webhookUrl))
+    assert.equal(request?.redirect, 'error')
+    const body = JSON.parse(String(request?.body)) as { content: string; allowed_mentions: object }
+    assert.deepEqual(body.allowed_mentions, { parse: [], roles: [discordConfig.role] })
+    messages.push(body.content)
+    return messages.length === 1 ? new Response(null, { status: 429, headers: { 'Retry-After': '45' } }) : new Response(null, { status: 200 })
+  }
+  assert.equal(await deliverNextLoreAnnouncement(prisma, discordConfig, send), 45_000)
+  const [pending] = await announcements()
+  assert.equal(pending!.attempts, 0)
+  assert.ok(pending!.availableAt.getTime() > Date.now() + 40_000)
+  await deliverNextLoreAnnouncement(prisma, discordConfig, send)
+  assert.equal(messages.length, 1)
+  await prisma.discordLoreAnnouncement.update({ where: { id: pending!.id }, data: { availableAt: new Date(0) } })
+  await deliverNextLoreAnnouncement(prisma, discordConfig, send)
+  assert.equal(messages.length, 2)
+  assert.match(messages[1]!, /https:\/\/codex\.example\.test\/fiches\/fictive-1/)
+  assert.ok(!messages[1]!.includes('fictive-2'))
+  assert.equal((await announcements()).length, 0)
+})
 
 test('preview is read-only, deduplicates incident relations and reports blocked, skipped and invalid elements', async () => {
   await relation(104, 1, 4, 'PROPOSED', false); await relation(105, 1, 1); await relation(106, 1, 4, 'DRAFT'); await relation(107, 1, 4, 'PUBLISHED')

@@ -24,7 +24,7 @@ export interface CodexStore {
   getEntityBySlug(slug: string): Promise<EntityDetail | null>
 }
 
-const publicEntity = {
+export const publicEntity = {
   status: EditorialStatus.PUBLISHED,
   visibility: Visibility.PUBLIC,
 } as const

@@ -90,6 +90,18 @@ model Entity {
   @@index([status, visibility])
 }
 
+// Durable delivery of public lore announcements. No dependency on a deleted fiche.
+model DiscordLoreAnnouncement {
+  id          BigInt    @id @default(autoincrement())
+  changes     Json
+  pingRole    Boolean   @default(false)
+  availableAt DateTime  @default(now()) @db.Timestamptz(3)
+  attempts    Int       @default(0)
+  failedAt    DateTime? @db.Timestamptz(3)
+
+  @@index([failedAt, availableAt, id])
+}
+
 // Sanitized images only. Pending uploads are private to their authenticated owner.
 model EntityImage {
   id             String   @id @default(uuid()) @db.Uuid

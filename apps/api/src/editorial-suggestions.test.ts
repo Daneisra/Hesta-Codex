@@ -22,6 +22,7 @@ import { createPrismaQualificationService } from './reference-qualification.js'
 import { createPrismaManualRelationService } from './admin/manual-relations.js'
 import { manualRelationSchema } from './admin/manual-relations-validation.js'
 import { createPrismaGraphStore } from './graph.js'
+import { queueLoreAnnouncements } from './discord-lore.js'
 
 const stamp = new Date('2026-10-01T00:00:00Z'), id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const note = (n: number, title: string, bodyMarkdown = '', extra: Partial<SuggestionNote> = {}): SuggestionNote => ({ id: id(n), slug: `fiche-${n}`, title,
@@ -231,6 +232,7 @@ before(async () => {
   await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string'); base = `http://127.0.0.1:${address.port}`
 })
 beforeEach(async () => {
+  await prisma.discordLoreAnnouncement.deleteMany()
   await db.exec('DROP TRIGGER IF EXISTS suggestion_failure ON "Revision"; TRUNCATE "Entity", "Source", "IngestionBatch" CASCADE;')
   await prisma.entity.createMany({ data: [
     { id: id(1), slug: 'depart', title: 'Départ', bodyMarkdown: 'Cible et Cible.', aliases: [], tags: [], kind: 'CONCEPT', status: 'PROPOSED', visibility: 'GM', updatedAt: stamp },
@@ -300,6 +302,20 @@ test('a same-direction editorial relation cannot hide unlinked prose; reviewed l
   assert.equal((await references.graph()).edges[0]!.occurrences, 2)
   assert.equal((await service.scan(1)).connections, 0)
   assert.equal(await prisma.revision.count(), 2)
+})
+
+test('applying wikilinks announces edits to public source fiches without disclosing private destinations', async () => {
+  await prisma.entity.update({ where: { id: id(1) }, data: { status: 'PUBLISHED', visibility: 'PUBLIC', publishedAt: stamp } })
+  const suggestions = createPrismaEditorialSuggestionService(prisma, queueLoreAnnouncements)
+  const [plan] = (await suggestions.scan(1)).items
+  assert.ok(plan)
+  assert.equal(await prisma.discordLoreAnnouncement.count(), 0)
+  await suggestions.apply({ id: plan.id, fingerprint: plan.fingerprint, confirm: true }, author)
+  const job = await prisma.discordLoreAnnouncement.findFirstOrThrow()
+  assert.deepEqual(job.changes, [{
+    id: id(1), slug: 'depart', title: 'Départ', kind: 'CONCEPT', placeKind: null, action: 'updated',
+  }])
+  assert.equal(job.pingRole, false)
 })
 
 test('creation, counts, graph and reviewed reverse-alias linking work beyond 200 editorial relations', async () => {

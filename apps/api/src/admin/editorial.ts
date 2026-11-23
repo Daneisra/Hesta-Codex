@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from '../prisma-client/client.ts'
 import { readAdminEntity } from './store.js'
 import { editorialFieldsSchema } from './validation.js'
 import { bindEntityImages } from '../images.js'
+import { collectLoreChange, type LoreAnnouncementWriter, type LoreChange } from '../discord-lore.js'
 
 export class EditorialError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
@@ -72,7 +73,7 @@ async function fullDetail(tx: Prisma.TransactionClient, slug: string): Promise<A
 }
 
 export async function patchEditorialInTransaction(tx: Prisma.TransactionClient, slug: string, input: AdminEntityPatch,
-  editorLabel: string, actorDiscordId?: string): Promise<AdminEntityDetail> {
+  editorLabel: string, actorDiscordId?: string, announcements?: LoreChange[]): Promise<AdminEntityDetail> {
   const current = await tx.entity.findUnique({ where: { slug }, select: editorialSelect })
   if (!current) throw new EditorialError(404, 'NOT_FOUND', 'Fiche introuvable')
   checkExpected(current, input.expectedUpdatedAt)
@@ -84,18 +85,27 @@ export async function patchEditorialInTransaction(tx: Prisma.TransactionClient, 
       placeKind: input.placeKind, aliases: input.aliases, tags: input.tags, visibility: input.visibility, updatedAt } })
   if (changed.count !== 1) throw new EditorialError(409, 'ENTITY_MODIFIED', 'Cette fiche a été modifiée depuis son ouverture.')
   await bindEntityImages(tx, input.bodyMarkdown, current.id, actorDiscordId)
-  await addRevision(tx, { ...current, ...input, updatedAt }, editorLabel, input.revisionMessage ?? null)
+  const updated = { ...current, ...input, updatedAt }
+  await addRevision(tx, updated, editorLabel, input.revisionMessage ?? null)
+  collectLoreChange(announcements, current, updated)
   return fullDetail(tx, slug)
 }
 
-export function createPrismaEditorialService(prisma: PrismaClient): EditorialService {
+export function createPrismaEditorialService(prisma: PrismaClient, announce?: LoreAnnouncementWriter): EditorialService {
   return {
     async patch(slug, input, editorLabel, actorDiscordId) {
-      return prisma.$transaction(tx => patchEditorialInTransaction(tx, slug, input, editorLabel, actorDiscordId))
+      return prisma.$transaction(async tx => {
+        const changes = announce ? [] as LoreChange[] : undefined
+        const detail = await patchEditorialInTransaction(tx, slug, input, editorLabel, actorDiscordId, changes)
+        if (announce && changes?.length) await announce(tx, changes)
+        return detail
+      })
     },
     async publish(slug, input, editorLabel) {
       return prisma.$transaction(async (tx) => {
-        await publishEditorialInTransaction(tx, slug, input, editorLabel)
+        const changes = announce ? [] as LoreChange[] : undefined
+        await publishEditorialInTransaction(tx, slug, input, editorLabel, changes)
+        if (announce && changes?.length) await announce(tx, changes)
         return fullDetail(tx, slug)
       })
     },
@@ -112,8 +122,13 @@ export function createPrismaEditorialService(prisma: PrismaClient): EditorialSer
           data: { status: 'PROPOSED', publishedAt: null, updatedAt },
         })
         if (changed.count !== 1) throw new EditorialError(409, 'ENTITY_MODIFIED', 'Cette fiche a été modifiée depuis son ouverture.')
-        await addRevision(tx, { ...current, status: 'PROPOSED', publishedAt: null, updatedAt },
-          editorLabel, input.revisionMessage ?? 'Retrait de publication')
+        const updated = { ...current, status: 'PROPOSED' as const, publishedAt: null, updatedAt }
+        await addRevision(tx, updated, editorLabel, input.revisionMessage ?? 'Retrait de publication')
+        if (announce) {
+          const changes: LoreChange[] = []
+          collectLoreChange(changes, current, updated)
+          if (changes.length) await announce(tx, changes)
+        }
         return fullDetail(tx, slug)
       })
     },
@@ -121,7 +136,8 @@ export function createPrismaEditorialService(prisma: PrismaClient): EditorialSer
 }
 
 /** Shared publication workflow; callers own the surrounding transaction. */
-export async function publishEditorialInTransaction(tx: Prisma.TransactionClient, slug: string, input: AdminWorkflowRequest, editorLabel: string) {
+export async function publishEditorialInTransaction(tx: Prisma.TransactionClient, slug: string, input: AdminWorkflowRequest,
+  editorLabel: string, announcements?: LoreChange[]) {
   const current = await tx.entity.findUnique({ where: { slug }, select: editorialSelect })
   if (!current) throw new EditorialError(404, 'NOT_FOUND', 'Fiche introuvable')
   checkExpected(current, input.expectedUpdatedAt)
@@ -142,13 +158,14 @@ export async function publishEditorialInTransaction(tx: Prisma.TransactionClient
     data: { status: 'PUBLISHED', publishedAt: updatedAt, updatedAt },
   })
   if (changed.count !== 1) throw new EditorialError(409, 'ENTITY_MODIFIED', 'Cette fiche a été modifiée depuis son ouverture.')
-  await addRevision(tx, { ...current, status: 'PUBLISHED', publishedAt: updatedAt, updatedAt },
-    editorLabel, input.revisionMessage ?? 'Publication de la fiche')
+  const updated = { ...current, status: 'PUBLISHED' as const, publishedAt: updatedAt, updatedAt }
+  await addRevision(tx, updated, editorLabel, input.revisionMessage ?? 'Publication de la fiche')
+  collectLoreChange(announcements, current, updated)
 }
 
 /** Visibility-only edit: preserve Markdown, status and publication date, with the usual human revision. */
 export async function changeEditorialVisibilityInTransaction(tx: Prisma.TransactionClient, id: string, expectedUpdatedAt: string,
-  visibility: AdminEntityPatch['visibility'], editorLabel: string) {
+  visibility: AdminEntityPatch['visibility'], editorLabel: string, announcements?: LoreChange[]) {
   const current = await tx.entity.findUnique({ where: { id }, select: editorialSelect })
   if (!current) throw new EditorialError(404, 'NOT_FOUND', 'Fiche introuvable')
   checkExpected(current, expectedUpdatedAt)
@@ -161,5 +178,7 @@ export async function changeEditorialVisibilityInTransaction(tx: Prisma.Transact
   const updatedAt = nextUpdatedAt(current.updatedAt)
   const changed = await tx.entity.updateMany({ where: { id, updatedAt: current.updatedAt, status: current.status }, data: { visibility, updatedAt } })
   if (changed.count !== 1) throw new EditorialError(409, 'ENTITY_MODIFIED', 'Cette fiche a été modifiée depuis son ouverture.')
-  await addRevision(tx, { ...current, visibility, updatedAt }, editorLabel, `Changement groupé de visibilité : ${current.visibility} → ${visibility}.`)
+  const updated = { ...current, visibility, updatedAt }
+  await addRevision(tx, updated, editorLabel, `Changement groupé de visibilité : ${current.visibility} → ${visibility}.`)
+  collectLoreChange(announcements, current, updated)
 }

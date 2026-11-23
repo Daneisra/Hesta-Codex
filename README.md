@@ -83,6 +83,9 @@ L'administration locale utilise l'URI de callback
 de session de `.env.example` doivent être remplacées dans `.env` avant de démarrer l'API ;
 aucun secret n'est versionné. Voir [docs/AUTH.md](docs/AUTH.md) pour la configuration.
 
+Les [annonces Discord du lore](docs/DISCORD-LORE.md) peuvent relayer les changements
+de la bibliothèque publique dans un salon de mises à jour.
+
 ## Vérifications
 
 Les formulaires éditoriaux proposent l'import d'images, l'aide Markdown et le type

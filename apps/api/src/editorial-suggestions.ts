@@ -8,6 +8,7 @@ import { Prisma, type PrismaClient } from './prisma-client/client.ts'
 import { buildReferenceCatalog, loadReferenceSnapshot, type ReferenceEntity, type ReferenceOrigin } from './obsidian-references.js'
 import { EditorialError, editorialSelect, patchEditorialInTransaction } from './admin/editorial.js'
 import { patchSchema } from './admin/validation.js'
+import type { LoreAnnouncementWriter, LoreChange } from './discord-lore.js'
 
 export type SuggestionNote = ReferenceEntity & { tags: string[] }
 interface Snapshot { entities: SuggestionNote[]; origins: ReferenceOrigin[]; relations: Array<{ fromEntityId: string; toEntityId: string }> }
@@ -195,7 +196,7 @@ export interface EditorialSuggestionService {
   apply(input: LinkSuggestionApply, actor: { label: string; discordId: string }): Promise<AdminEntityDetail>
   applyBatch(input: LinkSuggestionBatchApply, actor: { label: string; discordId: string }): Promise<LinkSuggestionBatchResult>
 }
-export function createPrismaEditorialSuggestionService(prisma: PrismaClient): EditorialSuggestionService {
+export function createPrismaEditorialSuggestionService(prisma: PrismaClient, announce?: LoreAnnouncementWriter): EditorialSuggestionService {
   async function snapshot(tx: Prisma.TransactionClient): Promise<Snapshot> {
     const data = await loadReferenceSnapshot(tx)
     const relations = await tx.relation.findMany({ select: { fromEntityId: true, toEntityId: true }, orderBy: { id: 'asc' }, take: 20001 })
@@ -206,7 +207,7 @@ export function createPrismaEditorialSuggestionService(prisma: PrismaClient): Ed
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY')
     return run(await snapshot(tx))
   }, { isolationLevel: 'RepeatableRead', timeout: 20000 })
-  async function applyGroups(input: LinkSuggestionBatchApply, actor: { label: string; discordId: string }) {
+  async function applyGroups(input: LinkSuggestionBatchApply, actor: { label: string; discordId: string }, grouped: boolean) {
     if (input.confirm !== true) throw new EditorialError(400, 'CONFIRMATION_REQUIRED', 'Confirmation humaine requise.')
     if (!input.ids.length || input.ids.length > linkSuggestionBatchLimit || new Set(input.ids).size !== input.ids.length) {
       throw new EditorialError(400, 'INVALID_SELECTION', 'Sélection invalide (30 connexions maximum, sans doublon).')
@@ -223,6 +224,7 @@ export function createPrismaEditorialSuggestionService(prisma: PrismaClient): Ed
         const sources = new Map<string, LinkSuggestion[]>()
         for (const group of groups) sources.set(group.from.id, [...(sources.get(group.from.id) ?? []), group])
         const updated: AdminEntityDetail[] = []
+        const changes = announce ? [] as LoreChange[] : undefined
         for (const [sourceId, links] of [...sources].sort(([a], [b]) => compare(a, b))) {
           const current = await tx.entity.findUniqueOrThrow({ where: { id: sourceId }, select: editorialSelect })
           const occurrences = links.flatMap(link => link.occurrences).sort((a, b) => b.start - a.start)
@@ -239,8 +241,9 @@ export function createPrismaEditorialSuggestionService(prisma: PrismaClient): Ed
             revisionMessage: `Ajout/correction de ${occurrences.length} lien(s) vers ${links.length === 1 ? `/${links[0]!.to.slug}` : `${links.length} destinations`} après revue du scan.` }
           const checked = patchSchema.safeParse(fields)
           if (!checked.success) throw new EditorialError(400, 'INVALID_LINK_UPDATE', 'Le contenu dépasserait les limites de la fiche ou ses champs doivent être corrigés.')
-          updated.push(await patchEditorialInTransaction(tx, current.slug, checked.data, actor.label, actor.discordId))
+          updated.push(await patchEditorialInTransaction(tx, current.slug, checked.data, actor.label, actor.discordId, changes))
         }
+        if (announce && changes?.length) await announce(tx, changes, grouped)
         return { updated, connections: groups.length, occurrences: groups.reduce((sum, group) => sum + group.occurrences.length, 0), entities: updated.length }
       }, { isolationLevel: 'Serializable', timeout: 20000 })
     } catch (error) {
@@ -263,10 +266,10 @@ export function createPrismaEditorialSuggestionService(prisma: PrismaClient): Ed
       return { ...plan, connections: plan.items.length, scannedAt: new Date().toISOString(), page, pageSize,
         items: plan.items.slice((page - 1) * pageSize, page * pageSize) } }),
     async apply(input, actor) {
-      return (await applyGroups({ ...input, ids: [input.id] }, actor)).updated[0]!
+      return (await applyGroups({ ...input, ids: [input.id] }, actor, false)).updated[0]!
     },
     async applyBatch(input, actor) {
-      const { connections, occurrences, entities } = await applyGroups(input, actor)
+      const { connections, occurrences, entities } = await applyGroups(input, actor, true)
       return { connections, occurrences, entities }
     },
   }
