@@ -14,6 +14,8 @@ export interface RelationTypeItem {
   symmetric: boolean
 }
 
+export * from './reading-guides.js'
+
 export interface AdminEntityDeletionPlan {
   id: string; slug: string; title: string; status: EditorialStatus; fingerprint: string
   counts: { relations: number; directEvidence: number; relationEvidence: number; revisions: number

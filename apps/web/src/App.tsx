@@ -9,6 +9,8 @@ import type {
   PlaceKind,
 } from '@hesta-codex/shared'
 import { AdminApp } from './AdminApp'
+import { ReadingGuideIndex, ReadingGuideNavigation, ReadingGuidePage } from './ReadingGuide'
+import './ReadingGuide.css'
 const GraphPage = lazy(() => import('./GraphPage').then((module) => ({ default: module.GraphPage })))
 
 const kindOptions: { kind: EntityKind; label: string }[] = [
@@ -41,7 +43,11 @@ const placeLabels: Record<PlaceKind, string> = {
 
 const entityPathPattern = /^\/fiches\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/
 
-type Route = { view: 'library' } | { view: 'graph' } | { view: 'entity'; slug: string } | { view: 'not-found' }
+const guidePath = /^\/guide\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/
+const guideSlugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+type Route = { view: 'library' } | { view: 'graph' } | { view: 'guide-index' } | { view: 'guide'; slug: string } |
+  { view: 'entity'; slug: string; guideSlug?: string } | { view: 'not-found' }
 type ApiState = 'checking' | 'online' | 'offline'
 type LoadError = { status: number | null }
 type LoadState<T> =
@@ -58,8 +64,14 @@ class HttpError extends Error {
 function readRoute(): Route {
   if (window.location.pathname === '/') return { view: 'library' }
   if (window.location.pathname === '/graphe' || window.location.pathname === '/graphe/') return { view: 'graph' }
+  if (window.location.pathname === '/guide' || window.location.pathname === '/guide/') return { view: 'guide-index' }
+  const guide = guidePath.exec(window.location.pathname)
+  if (guide && guide[1]!.length <= 100) return { view: 'guide', slug: guide[1]! }
   const match = entityPathPattern.exec(window.location.pathname)
-  return match ? { view: 'entity', slug: match[1] } : { view: 'not-found' }
+  if (!match) return { view: 'not-found' }
+  const context = new URLSearchParams(window.location.search).get('guide')
+  const guideSlug = context && context.length <= 100 && guideSlugPattern.test(context) ? context : undefined
+  return { view: 'entity', slug: match[1]!, guideSlug }
 }
 
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
@@ -475,7 +487,8 @@ function PublicApp() {
   }, [activeSlug, detailState])
 
   function navigate(href: string, focus = true) {
-    if (window.location.pathname + window.location.hash === href) return
+    const search = window.location.pathname.startsWith('/fiches/') ? window.location.search : ''
+    if (window.location.pathname + search + window.location.hash === href) return
     focusAfterNavigation.current = focus
     window.history.pushState(null, '', href)
     setRoute(readRoute())
@@ -501,6 +514,7 @@ function PublicApp() {
 
   const apiLabel = apiState === 'checking' ? 'Vérification de l’API' : apiState === 'online' ? 'API disponible' : 'API indisponible'
   const listIsCurrent = listState.key === listKey && effectiveSearch === debouncedSearch
+  const readingGuideView = route.view === 'guide' || route.view === 'guide-index'
   const detailIsCurrent = detailState.key === activeSlug
   const detail = route.view === 'entity' && detailIsCurrent && detailState.phase === 'ready' ? detailState.data : null
 
@@ -514,6 +528,7 @@ function PublicApp() {
         </InternalLink>
         <div className="header-actions">
           <InternalLink href="/" onNavigate={onNavigate} className="hub-link">Bibliothèque</InternalLink>
+          <InternalLink href="/guide" onNavigate={onNavigate} className="hub-link">Guide de découverte</InternalLink>
           <InternalLink href="/graphe" onNavigate={onNavigate} className="hub-link">Graphe</InternalLink>
           <a className="hub-link" href="/admin">Administration</a>
           <a className="hub-link" href="https://hesta.dannytech.fr/">Portail Hesta <span aria-hidden="true">↗</span></a>
@@ -523,8 +538,8 @@ function PublicApp() {
         </div>
       </header>
 
-      <div className={`workspace${route.view === 'entity' ? ' workspace--detail' : ''}${route.view === 'graph' ? ' workspace--graph' : ''}`}>
-        {route.view !== 'graph' && <LibraryPanel
+      <div className={`workspace${route.view === 'entity' ? ' workspace--detail' : ''}${route.view === 'graph' ? ' workspace--graph' : ''}${readingGuideView ? ' workspace--guide' : ''}`}>
+        {route.view !== 'graph' && !readingGuideView && <LibraryPanel
           search={search}
           selectedKind={selectedKind}
           open={filtersOpen}
@@ -537,6 +552,8 @@ function PublicApp() {
           {route.view === 'graph' && <Suspense fallback={<LoadingView label="Chargement du graphe…" />}>
             <GraphPage endpoint="/api/v1/graph" onOpenNode={(slug) => navigate(`/fiches/${slug}`)} />
           </Suspense>}
+          {route.view === 'guide-index' && <ReadingGuideIndex onNavigate={onNavigate} />}
+          {route.view === 'guide' && <ReadingGuidePage key={route.slug} slug={route.slug} onNavigate={onNavigate} />}
           {route.view === 'library' && (
             <>
               <div className="view-heading">
@@ -552,6 +569,11 @@ function PublicApp() {
                   </p>
                 )}
               </div>
+              {!selectedKind && !effectiveSearch && <section className="reading-guide-promo">
+                <h2>Découvrir le Monde d’Hesta</h2>
+                <p>Les lectures essentielles pour comprendre l’univers avant votre première aventure.</p>
+                <InternalLink href="/guide" onNavigate={onNavigate}>Commencer la découverte</InternalLink>
+              </section>}
               {(selectedKind || effectiveSearch) && (
                 <div className="active-filters" aria-label="Filtres actifs">
                   <span>Sélection</span>
@@ -574,6 +596,8 @@ function PublicApp() {
             </>
           )}
 
+          {route.view === 'entity' && route.guideSlug && <ReadingGuideNavigation key={route.guideSlug + '/' + route.slug}
+            guideSlug={route.guideSlug} entitySlug={route.slug} onNavigate={onNavigate} />}
           {route.view === 'entity' && (
             !detailIsCurrent || detailState.phase === 'loading' ? (
               <LoadingView label="Chargement de la fiche…" />

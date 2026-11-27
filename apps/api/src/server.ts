@@ -21,6 +21,7 @@ import { createPrismaImageService } from './images.js'
 import { createPrismaEditorialSuggestionService } from './editorial-suggestions.js'
 import { createPrismaPublicationBatchService } from './admin/publication-batch.js'
 import { queueLoreAnnouncements, readDiscordLoreConfig, startDiscordLoreWorker } from './discord-lore.js'
+import { createAdminReadingGuideRouter, createPublicReadingGuideRouter } from './reading-guides.js'
 
 config({ path: resolve(import.meta.dirname, '../../../.env'), quiet: true })
 
@@ -56,7 +57,7 @@ const app = createApp(createPrismaStore(prisma), {
   suggestions: createPrismaEditorialSuggestionService(prisma, announce),
   publication: createPrismaPublicationBatchService(prisma, announce),
   ingestion: createPrismaIngestionAdminStore(prisma),
-}, graph, references)
+}, graph, references, { admin: createAdminReadingGuideRouter(prisma), public: createPublicReadingGuideRouter(prisma) })
 const server = app.listen(port, () => {
   console.log(`Hesta Codex API listening on http://localhost:${port}`)
 })

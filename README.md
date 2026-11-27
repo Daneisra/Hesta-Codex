@@ -36,7 +36,8 @@ du lore durable et exposera des données sourcées aux autres applications. Le d
 le socle web/API et le premier modèle PostgreSQL ; aucune fiche lore n'est créée automatiquement.
 L'interface publique permet de consulter les fiches et relations à la fois publiées et publiques.
 L'espace `/admin`, protégé par Discord, permet d'inspecter et de réviser les fiches, puis de publier
-explicitement les propositions validées.
+explicitement les propositions validées. Le [Guide de découverte](docs/GUIDE-DECOUVERTE.md)
+permet aux MJ de proposer des parcours de lecture à partir des fiches publiques.
 
 ## Stack
 

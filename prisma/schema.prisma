@@ -82,12 +82,54 @@ model Entity {
   evidence          Evidence[]
   revisions         Revision[]
   images            EntityImage[]
+  guideReadings     ReadingGuideEntry[]
   ingestionDecisions IngestionAssociationDecision[]
   ignoredOutgoingReferences ObsidianReferenceIgnore[] @relation("IgnoredReferenceFrom")
   ignoredIncomingReferences ObsidianReferenceIgnore[] @relation("IgnoredReferenceTo")
 
   @@index([kind, placeKind])
   @@index([status, visibility])
+}
+
+enum ReadingPriority {
+  ESSENTIAL
+  FURTHER
+}
+
+model ReadingGuide {
+  id           String             @id @default(uuid()) @db.Uuid
+  slug         String             @unique @db.VarChar(100)
+  title        String             @db.VarChar(160)
+  introduction String             @db.Text
+  published    Boolean            @default(false)
+  version      Int                @default(1)
+  steps        ReadingGuideStep[]
+}
+
+model ReadingGuideStep {
+  id           String              @id @default(uuid()) @db.Uuid
+  guideId      String              @db.Uuid
+  position     Int
+  title        String              @db.VarChar(160)
+  introduction String              @db.Text
+  guide        ReadingGuide        @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  readings     ReadingGuideEntry[]
+
+  @@unique([guideId, position])
+}
+
+model ReadingGuideEntry {
+  id       String           @id @default(uuid()) @db.Uuid
+  stepId   String           @db.Uuid
+  entityId String?          @db.Uuid
+  position Int
+  priority ReadingPriority
+  reason   String           @db.Text
+  step     ReadingGuideStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  entity   Entity?          @relation(fields: [entityId], references: [id], onDelete: SetNull)
+
+  @@unique([stepId, position])
+  @@index([entityId])
 }
 
 // Durable delivery of public lore announcements. No dependency on a deleted fiche.

@@ -1,0 +1,20 @@
+.guide-admin { max-width: 1080px; overflow-wrap: anywhere; }
+.guide-editor-fields { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.guide-editor .admin-section { margin-block: 1rem; }
+.guide-editor-heading, .guide-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+.guide-editor-heading { justify-content: space-between; margin-bottom: .75rem; }
+.guide-editor-heading h2, .guide-editor-heading h3 { margin: 0; }
+.guide-editor-readings, .guide-editor-list { margin: 1rem 0; padding: 0; list-style: none; }
+.guide-editor-readings > li { border-top: 1px solid #48546a; padding: 1rem 0; }
+.guide-editor-picker { border-top: 1px solid #48546a; margin-top: 1rem; padding-top: .8rem; }
+.guide-editor-picker summary { cursor: pointer; width: fit-content; padding: .35rem 0; }
+.guide-editor-picker .ingestion-picker { margin-top: .6rem; }
+.guide-editor-picker input { margin-inline-start: .5rem; max-width: 100%; }
+.guide-editor-picker .ingestion-match-list { padding-inline-start: 1.25rem; }
+.guide-editor-publication a, .guide-editor a { color: #e4c893; }
+.guide-editor .admin-section > :first-child { margin-top: 0; }

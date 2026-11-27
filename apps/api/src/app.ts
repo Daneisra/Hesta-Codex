@@ -1,4 +1,4 @@
-import express, { type ErrorRequestHandler } from 'express'
+import express, { type ErrorRequestHandler, type Router } from 'express'
 import type { HealthResponse } from '@hesta-codex/shared'
 import { EntityKind } from './prisma-client/enums.ts'
 import { createAdminRouter } from './admin/routes.js'
@@ -49,7 +49,7 @@ export function createApp(store: CodexStore, privateServices?: {
   auth: AuthDependencies; admin: AdminStore; editorial: EditorialService;
   provenance?: ProvenanceService; manual?: ManualService; manualRelations?: ManualRelationService;
   evidenceAdd?: EvidenceAddService; graph?: GraphStore; ingestion?: IngestionAdminStore; references?: ReferenceService; qualification?: QualificationService; deletion?: EntityDeletionService; images?: ImageService; suggestions?: EditorialSuggestionService; publication?: PublicationBatchService
-}, graph?: GraphStore, references?: ReferenceService) {
+}, graph?: GraphStore, references?: ReferenceService, guides?: { admin: Router; public: Router }) {
   const app = express()
   app.disable('x-powered-by')
 
@@ -59,6 +59,8 @@ export function createApp(store: CodexStore, privateServices?: {
       app.use('/api/admin/images', requireAdmin(privateServices.auth), requireSameOrigin(privateServices.auth.config.origin), imageUploadRouter(privateServices.images))
       app.use('/api/images', imageReadRouter(privateServices.images, privateServices.auth))
     }
+    if (guides) app.use('/api/admin/reading-guides', requireAdmin(privateServices.auth),
+      requireSameOrigin(privateServices.auth.config.origin), express.json({ limit: '1mb' }), guides.admin)
     app.use('/api/admin', requireAdmin(privateServices.auth), requireSameOrigin(privateServices.auth.config.origin),
       express.json({ limit: '1mb' }), createAdminRouter(privateServices.admin, privateServices.editorial,
         privateServices.provenance, privateServices.manual, privateServices.manualRelations,
@@ -119,6 +121,8 @@ export function createApp(store: CodexStore, privateServices?: {
     const wikiNavigation = await references?.navigation(entity.id, entity.updatedAt)
     response.json({ ...entity, ...publicWikiView(entity.bodyMarkdown, wikiNavigation) })
   })
+
+  if (guides) app.use('/api/v1/reading-guides', guides.public)
 
   app.use('/api/v1', (_request, response) => {
     response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } })
