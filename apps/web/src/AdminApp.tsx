@@ -3,7 +3,7 @@ import { WikiMarkdown, scrollToWikiAnchor } from './WikiMarkdown'
 import { ObsidianReferences } from './ObsidianReferences'
 import type {
   AdminEntityDetail, AdminEntityListResponse, AdminEntityPatch, AdminManualCreateRequest, AdminManualRelationRequest, AdminStats,
-  AuthSessionResponse, EditorialStatus, EntityKind, Visibility,
+  AdminParentChange, AuthSessionResponse, EditorialStatus, EntityKind, Visibility,
   QualificationFilters, ReferenceIgnoreRequest,
 } from '@hesta-codex/shared'
 import { AdminEditor } from './AdminEditor'
@@ -12,6 +12,8 @@ import { AdminCreateRelation } from './AdminCreateRelation'
 import type { ReferenceRelationSeed } from './reference-relation'
 import { AdminProvenance } from './AdminProvenance'
 import { AdminDeleteEntity } from './AdminDeleteEntity'
+import { AdminEntityHierarchy } from './AdminEntityHierarchy'
+import { EntityBreadcrumb } from './EntityHierarchy'
 import { entityKindName } from '@hesta-codex/shared'
 import { getAdminJson as getJson, HttpError, errorStatus, decideReference } from './admin-http'
 import './Admin.css'
@@ -22,10 +24,11 @@ const AdminLinkSuggestions = lazy(() => import('./AdminLinkSuggestions').then(mo
 const AdminPublicationBatch = lazy(() => import('./AdminPublicationBatch').then(module => ({ default: module.AdminPublicationBatch })))
 const AdminReadingGuides = lazy(() => import('./AdminReadingGuides').then(module => ({ default: module.AdminReadingGuides })))
 
-type AdminRoute = { view: 'dashboard' } | { view: 'graph' } | { view: 'ingestion' } | { view: 'qualification' } | { view: 'suggestions' } | { view: 'publication' } | { view: 'guides' } | { view: 'create' } | { view: 'relation-create'; slug: string } |
+type AdminRoute = { view: 'dashboard' } | { view: 'graph' } | { view: 'ingestion' } | { view: 'qualification' } | { view: 'suggestions' } | { view: 'publication' } | { view: 'guides' } | { view: 'create'; parentSlug?: string } | { view: 'relation-create'; slug: string } |
   { view: 'entity'; slug: string } | { view: 'not-found' }
 type Load<T> = { phase: 'loading' } | { phase: 'ready'; data: T } | { phase: 'error'; status: number | null }
 const detailPath = /^\/admin\/fiches\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/
+const subpageCreatePath = /^\/admin\/fiches\/([a-z0-9]+(?:-[a-z0-9]+)*)\/nouvelle-sous-fiche\/?$/
 const relationCreatePath = /^\/admin\/fiches\/([a-z0-9]+(?:-[a-z0-9]+)*)\/nouvelle-relation\/?$/
 const statuses: EditorialStatus[] = ['DRAFT', 'PROPOSED', 'PUBLISHED', 'ARCHIVED']
 const visibilities: Visibility[] = ['PUBLIC', 'PLAYERS', 'GM', 'SECRET']
@@ -51,6 +54,8 @@ function readRoute(): AdminRoute {
   if (window.location.pathname === '/admin/nouvelle-fiche' || window.location.pathname === '/admin/nouvelle-fiche/') {
     return { view: 'create' }
   }
+  const subpageMatch = subpageCreatePath.exec(window.location.pathname)
+  if (subpageMatch) return { view: 'create', parentSlug: subpageMatch[1]! }
   const relationMatch = relationCreatePath.exec(window.location.pathname)
   if (relationMatch) return { view: 'relation-create', slug: relationMatch[1]! }
   const match = detailPath.exec(window.location.pathname)
@@ -91,7 +96,7 @@ function StateMessage({ children }: { children: string }) {
 }
 
 function Detail({ entity, onNavigate, editing, provenanceEditing, busy, authExpired, error, onEdit, onCancel, onSave,
-  onDirtyChange, onWorkflow, onReload, onProvenanceMutation, onProvenanceEditingChange, evidenceNotice, onDefine, onIgnore, onAccessError, onDeletionPending, onDeleted, onUploadAccessError }: {
+  onDirtyChange, onWorkflow, onReload, onProvenanceMutation, onProvenanceEditingChange, evidenceNotice, onDefine, onIgnore, onAccessError, onDeletionPending, onDeleted, onUploadAccessError, onChangeParent }: {
   entity: AdminEntityDetail
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, path: string) => void
   editing: boolean
@@ -114,10 +119,12 @@ function Detail({ entity, onNavigate, editing, provenanceEditing, busy, authExpi
   onAccessError: (status: number) => void
   onDeletionPending: (pending: boolean) => void
   onUploadAccessError: (status: number) => void
+  onChangeParent: (input: AdminParentChange) => void
   onDeleted: (title: string) => void
 }) {
   return <article className="admin-detail">
     <a className="admin-back" href="/admin" onClick={(event) => onNavigate(event, '/admin')}>← Tableau de bord</a>
+    <EntityBreadcrumb ancestors={entity.hierarchy?.ancestors} title={entity.title} admin onNavigate={onNavigate} />
     {evidenceNotice && <p className="admin-message" role="status">Preuve ajoutée.</p>}
     <div className="admin-detail-header">
       <p className="admin-eyebrow">Fiche éditoriale · {entity.kind}{entity.placeKind ? ` / ${entity.placeKind}` : ''}</p>
@@ -154,6 +161,9 @@ function Detail({ entity, onNavigate, editing, provenanceEditing, busy, authExpi
           : <p className="admin-muted">Aucun contenu détaillé.</p>}
       </div>
     </section>}
+    {!editing && !provenanceEditing && entity.hierarchy &&
+      <AdminEntityHierarchy key={entity.id + '/' + (entity.hierarchy.ancestors.at(-1)?.id ?? '')} entity={entity}
+        disabled={busy || authExpired} onNavigate={onNavigate} onChangeParent={onChangeParent} onAccessError={onAccessError} />}
     {!editing && !provenanceEditing && (entity.status === 'PROPOSED' || entity.status === 'PUBLISHED') &&
       <section className="admin-section admin-publication">
         <h2>Publication</h2>
@@ -235,7 +245,9 @@ export function AdminApp() {
     else if (status === 403) setSession(current => current.phase === 'ready' && current.data.authenticated
       ? { phase: 'ready', data: { ...current.data, isAdmin: false } } : current)
   }, [])
-  const activeSlug = route.view === 'entity' || route.view === 'relation-create' ? route.slug : null
+  const activeSlug = route.view === 'entity' || route.view === 'relation-create' ? route.slug : route.view === 'create' ? route.parentSlug ?? null : null
+  const creatingSubpage = route.view === 'create' && !!route.parentSlug
+  const createParent = creatingSubpage && detailFor === activeSlug && detail.phase === 'ready' ? detail.data : undefined
   const listKey = JSON.stringify([status, visibility, kind, query, page])
 
   useEffect(() => {
@@ -435,8 +447,9 @@ export function AdminApp() {
   }
 
   function mutationSucceeded(updated: AdminEntityDetail) {
-    // Mutation responses omit derived references. Refresh a fiche that previously displayed them.
-    if (detail.phase === 'ready' && detail.data.obsidianReferences) setDetailRefresh(value => value + 1)
+    if (detail.phase === 'ready' && (detail.data.obsidianReferences || (detail.data.hierarchy && !updated.hierarchy))) {
+      setDetailRefresh(value => value + 1)
+    }
     setDetailFor(updated.slug)
     setDetail({ phase: 'ready', data: updated })
     setEditing(false)
@@ -465,6 +478,21 @@ export function AdminApp() {
     try {
       mutationSucceeded(await mutateJson<AdminEntityDetail>(`/api/admin/entities/${encodeURIComponent(activeSlug)}`, 'PATCH', input))
     } catch (error) { mutationFailed(error) }
+  }
+
+  async function changeParent(input: AdminParentChange) {
+    if (busy || relationPending.current || !isAdmin || route.view !== 'entity') return
+    deletionPending(true)
+    setMutationError(null)
+    try {
+      mutationSucceeded(await mutateJson<AdminEntityDetail>(
+        '/api/admin/entities/' + encodeURIComponent(route.slug) + '/parent', 'PATCH', input,
+      ))
+    } catch (error) {
+      mutationFailed(error)
+    } finally {
+      deletionPending(false)
+    }
   }
 
   async function create(input: AdminManualCreateRequest) {
@@ -664,10 +692,19 @@ export function AdminApp() {
           </>)}
         </section>
       </>}
-      {(isAdmin || (authExpired && route.view === 'create')) && route.view === 'create' &&
-        <AdminCreate busy={busy} disabled={authExpired} error={mutationError} onCreate={(input) => void create(input)}
-          onUploadPending={deletionPending} onUploadAccessError={status => mutationFailed(new HttpError(status))}
-          onClearError={() => setMutationError(null)} onDirtyChange={setEditDirty} onNavigate={onNavigate} />}
+      {(isAdmin || authExpired) && route.view === 'create' && <>
+        {creatingSubpage && !createParent && (detailFor !== activeSlug || detail.phase === 'loading') &&
+          <StateMessage>Chargement de la fiche parente…</StateMessage>}
+        {creatingSubpage && ((detailFor === activeSlug && detail.phase === 'error') || createParent?.status === 'ARCHIVED') &&
+          <div className="admin-state" role="alert"><h1>Fiche parente indisponible</h1>
+            <a href="/admin" onClick={event => onNavigate(event, '/admin')}>Retour au tableau de bord</a>
+          </div>}
+        {(!creatingSubpage || (createParent && createParent.status !== 'ARCHIVED')) &&
+          <AdminCreate key={createParent?.id ?? 'root'} parent={createParent} busy={busy} disabled={authExpired} error={mutationError}
+            onCreate={input => void create(input)} onUploadPending={deletionPending}
+            onUploadAccessError={status => mutationFailed(new HttpError(status))}
+            onClearError={() => setMutationError(null)} onDirtyChange={setEditDirty} onNavigate={onNavigate} />}
+      </>}
       {(isAdmin || (authExpired && route.view === 'relation-create')) && route.view === 'relation-create' && <>
         {(detailFor !== activeSlug || detail.phase === 'loading') && <StateMessage>Chargement de la fiche de départ…</StateMessage>}
         {detailFor === activeSlug && detail.phase === 'error' && <div className="admin-state" role="alert">
@@ -692,7 +729,7 @@ export function AdminApp() {
           onDeletionPending={deletionPending} onDeleted={entityDeleted}
           onUploadAccessError={status => mutationFailed(new HttpError(status))}
           onAccessError={ingestionAccessError}
-          onIgnore={input => void ignoreReference(input)}
+          onIgnore={input => void ignoreReference(input)} onChangeParent={input => void changeParent(input)}
           editing={editing} provenanceEditing={provenanceEditing} busy={busy} authExpired={authExpired}
           error={mutationError} evidenceNotice={evidenceNotice}
           onDefine={(seed, fromSlug) => {

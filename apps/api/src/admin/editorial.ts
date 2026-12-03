@@ -18,7 +18,7 @@ export interface EditorialService {
 export const editorialSelect = {
   id: true, slug: true, kind: true, placeKind: true, title: true, summary: true,
   bodyMarkdown: true, aliases: true, tags: true, status: true, visibility: true,
-  publishedAt: true, updatedAt: true,
+  publishedAt: true, updatedAt: true, parentId: true,
 } satisfies Prisma.EntitySelect
 
 type EditorialRow = Prisma.EntityGetPayload<{ select: typeof editorialSelect }>
@@ -31,6 +31,7 @@ export function entitySnapshot(entity: EditorialRow): Prisma.InputJsonValue {
       title: entity.title, summary: entity.summary, bodyMarkdown: entity.bodyMarkdown,
       aliases: entity.aliases, tags: entity.tags, status: entity.status,
       visibility: entity.visibility, publishedAt: entity.publishedAt?.toISOString() ?? null,
+      ...(entity.parentId ? { parentId: entity.parentId } : {}),
     },
   }
 }

@@ -21,6 +21,7 @@ import { patchSchema, validationMessage, workflowSchema } from './validation.js'
 import { createIngestionAdminRouter, type IngestionAdminStore } from '../ingestion/admin.js'
 import type { EditorialSuggestionService } from '../editorial-suggestions.js'
 import type { PublicationBatchService } from './publication-batch.js'
+import type { EntityHierarchyService } from '../entity-hierarchy.js'
 
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const filtersSchema = z.strictObject({
@@ -43,7 +44,8 @@ function editorLabel(response: { locals: Record<string, unknown> }): string {
 export function createAdminRouter(store: AdminStore, editorial: EditorialService,
   provenance?: ProvenanceService, manual?: ManualService, manualRelations?: ManualRelationService,
   evidenceAdd?: EvidenceAddService, graph?: GraphStore, ingestion?: IngestionAdminStore, references?: ReferenceService,
-  qualification?: QualificationService, deletion?: EntityDeletionService, suggestions?: EditorialSuggestionService, publication?: PublicationBatchService) {
+  qualification?: QualificationService, deletion?: EntityDeletionService, suggestions?: EditorialSuggestionService, publication?: PublicationBatchService,
+  hierarchy?: EntityHierarchyService) {
   const router = Router()
   if (publication) {
     const selection = z.strictObject({ entityIds: z.array(z.uuid().transform(value => value.toLowerCase())).min(1).max(publicationBatchLimit)
@@ -232,9 +234,12 @@ export function createAdminRouter(store: AdminStore, editorial: EditorialService
       response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Fiche introuvable' } })
       return
     }
-    const obsidianReferences = qualification ? await qualification.detail(entity.id, entity.updatedAt)
-      : await references?.detail(entity.id, entity.updatedAt)
-    response.json({ ...entity, ...(obsidianReferences ? { obsidianReferences } : {}) })
+    const [obsidianReferences, entityHierarchy] = await Promise.all([
+      qualification ? qualification.detail(entity.id, entity.updatedAt) : references?.detail(entity.id, entity.updatedAt),
+      hierarchy?.read(entity.id, 'admin'),
+    ])
+    response.json({ ...entity, ...(obsidianReferences ? { obsidianReferences } : {}),
+      ...(entityHierarchy ? { hierarchy: entityHierarchy } : {}) })
   })
 
   if (store.getRelationEvidence) router.get('/relations/:id/evidence', async (request, response) => {
@@ -245,6 +250,20 @@ export function createAdminRouter(store: AdminStore, editorial: EditorialService
     if (evidence === null) { response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Relation introuvable.' } }); return }
     response.json({ evidence })
   })
+
+  if (hierarchy) {
+    const parentId = z.uuid().transform(id => id.toLowerCase()).nullable()
+    const parentChange = z.strictObject({ parentId, expectedParentId: parentId })
+    router.patch('/entities/:slug/parent', async (request, response) => {
+      const slug = request.params.slug
+      const parsed = parentChange.safeParse(request.body)
+      if (!validSlug(slug) || !parsed.success) {
+        response.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'Rattachement invalide.' } })
+        return
+      }
+      response.json(await hierarchy.move(slug, parsed.data, editorLabel(response)))
+    })
+  }
 
   router.patch('/entities/:slug', async (request, response) => {
     if (!validSlug(request.params.slug)) {

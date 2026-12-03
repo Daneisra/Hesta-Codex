@@ -93,6 +93,7 @@ export function AdminDeleteEntity({ entity, disabled, onPending, onDeleted, onAc
             <li>{plan.counts.associationDecisions} décision(s) d’association d’ingestion.</li>
             <li>{plan.counts.referenceIgnores} décision(s) d’ignorance de références Obsidian.</li>
           </ul>
+          {plan.counts.subpages ? <p>{plan.counts.subpages} sous-fiche(s) seront conservées et remises à la racine.</p> : null}
           <p>{plan.counts.associations} association(s) d’ingestion conservée(s), avec une révision actualisée.</p>
           <p>Les autres fiches et leurs preuves indépendantes, les Sources, lots, items, réceptions et Markdown originaux du staging seront conservés.</p>
           <label><input type="checkbox" checked={confirmed} disabled={pending}

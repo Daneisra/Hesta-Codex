@@ -37,7 +37,11 @@ le socle web/API et le premier modèle PostgreSQL ; aucune fiche lore n'est cré
 L'interface publique permet de consulter les fiches et relations à la fois publiées et publiques.
 L'espace `/admin`, protégé par Discord, permet d'inspecter et de réviser les fiches, puis de publier
 explicitement les propositions validées. Le [Guide de découverte](docs/GUIDE-DECOUVERTE.md)
-permet aux MJ de proposer des parcours de lecture à partir des fiches publiques.
+permet aux MJ de proposer des parcours de lecture à partir des fiches publiques. Dans une fiche
+administrateur, la section **Sous-fiches** permet de créer une sous-fiche ou de modifier son
+rattachement. Le public peut parcourir les sous-fiches publiées et publiques en gardant
+les mêmes adresses de fiche. La suppression d’une fiche parente remet ses sous-fiches
+directes à la racine.
 
 ## Stack
 

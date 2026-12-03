@@ -12,13 +12,13 @@ const conflict = () => new EditorialError(409, 'ENTITY_DELETION_MODIFIED', 'La f
 
 async function plan(tx: Prisma.TransactionClient, slug: string) {
   const entity = await tx.entity.findUnique({ where: { slug }, select: {
-    id: true, slug: true, title: true, status: true, visibility: true, kind: true, placeKind: true, updatedAt: true,
+    id: true, slug: true, title: true, status: true, visibility: true, kind: true, placeKind: true, updatedAt: true, parentId: true,
   } })
   if (!entity) throw new EditorialError(404, 'NOT_FOUND', 'Fiche introuvable.')
   const relations = await tx.relation.findMany({ where: { OR: [{ fromEntityId: entity.id }, { toEntityId: entity.id }] },
     select: { id: true, updatedAt: true }, orderBy: { id: 'asc' } })
   const relationIds = relations.map(row => row.id)
-  const [evidence, revisions, decisions, ignores, images] = await Promise.all([
+  const [evidence, revisions, decisions, ignores, images, subpages] = await Promise.all([
     tx.evidence.findMany({ where: { OR: [{ entityId: entity.id }, { relationId: { in: relationIds } }] },
       select: { id: true, entityId: true, updatedAt: true }, orderBy: { id: 'asc' } }),
     tx.revision.findMany({ where: { entityId: entity.id }, select: { id: true }, orderBy: { id: 'asc' } }),
@@ -27,13 +27,14 @@ async function plan(tx: Prisma.TransactionClient, slug: string) {
     tx.obsidianReferenceIgnore.findMany({ where: { OR: [{ fromEntityId: entity.id }, { toEntityId: entity.id }] },
       select: { fromEntityId: true, toEntityId: true, revision: true }, orderBy: [{ fromEntityId: 'asc' }, { toEntityId: 'asc' }] }),
     tx.entityImage.findMany({ where: { entityId: entity.id }, select: { id: true }, orderBy: { id: 'asc' } }),
+    tx.entity.findMany({ where: { parentId: entity.id }, select: { id: true }, orderBy: { id: 'asc' } }),
   ])
   const associationIds = [...new Set(decisions.map(row => row.association.id))].sort()
   const directEvidence = evidence.filter(row => row.entityId === entity.id).length
-  const fingerprint = createHash('sha256').update(JSON.stringify({ entity, relations, evidence, revisions, decisions, ignores, images })).digest('hex')
+  const fingerprint = createHash('sha256').update(JSON.stringify({ entity, relations, evidence, revisions, decisions, ignores, images, subpages })).digest('hex')
   const preview: AdminEntityDeletionPlan = { id: entity.id, slug: entity.slug, title: entity.title, status: entity.status,
     fingerprint, counts: { relations: relations.length, directEvidence, relationEvidence: evidence.length - directEvidence,
-      revisions: revisions.length, associationDecisions: decisions.length, associations: associationIds.length, referenceIgnores: ignores.length, images: images.length } }
+      revisions: revisions.length, associationDecisions: decisions.length, associations: associationIds.length, referenceIgnores: ignores.length, images: images.length, ...(subpages.length ? { subpages: subpages.length } : {}) } }
   return { entity, preview, associationIds, relationIds }
 }
 

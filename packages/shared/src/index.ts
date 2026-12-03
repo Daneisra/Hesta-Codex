@@ -19,7 +19,7 @@ export * from './reading-guides.js'
 export interface AdminEntityDeletionPlan {
   id: string; slug: string; title: string; status: EditorialStatus; fingerprint: string
   counts: { relations: number; directEvidence: number; relationEvidence: number; revisions: number
-    associationDecisions: number; associations: number; referenceIgnores: number; images: number }
+    associationDecisions: number; associations: number; referenceIgnores: number; images: number; subpages?: number }
 }
 export interface AdminEntityDeletionRequest { entityId: string; fingerprint: string; confirm: true }
 
@@ -94,7 +94,24 @@ export interface EntityRelationItem {
   entity: EntityListItem
 }
 
+export interface EntityHierarchyLink {
+  id: string
+  slug: string
+  title: string
+}
+
+export interface EntityHierarchy {
+  ancestors: EntityHierarchyLink[]
+  subpages: Array<EntityHierarchyLink & { summary: string | null }>
+}
+
+export interface AdminParentChange {
+  parentId: string | null
+  expectedParentId: string | null
+}
+
 export interface EntityDetail extends EntityListItem {
+  hierarchy?: EntityHierarchy
   wikiNavigation?: import('./obsidian.js').WikiNavigation
   bodyMarkdown: string
   aliases: string[]
@@ -148,6 +165,7 @@ export interface AdminSourceListResponse {
 }
 
 export interface AdminManualCreateRequest {
+  parentId?: string
   entity: {
     slug: string
     kind: EntityKind
@@ -233,6 +251,7 @@ export interface AdminRevision {
 }
 
 export interface AdminEntityDetail extends AdminEntityListItem {
+  hierarchy?: EntityHierarchy
   obsidianReferences?: import('./obsidian.js').ObsidianReferences
   bodyMarkdown: string
   aliases: string[]

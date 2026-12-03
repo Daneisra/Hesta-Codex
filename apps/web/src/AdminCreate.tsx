@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 're
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type {
-  AdminManualCreateRequest, AdminSource, EntityKind, PlaceKind, SourceKind, Visibility,
+  AdminManualCreateRequest, AdminSource, EntityHierarchyLink, EntityKind, PlaceKind, SourceKind, Visibility,
 } from '@hesta-codex/shared'
 import { AdminSourcePicker } from './AdminSourcePicker'
 import { entityKindName } from '@hesta-codex/shared'
@@ -45,8 +45,8 @@ function timeLabel(value: string): string | null {
     .map((part) => String(part).padStart(2, '0')).join(':')
 }
 
-export function AdminCreate({ busy, disabled, error, onCreate, onClearError, onDirtyChange, onNavigate, onUploadPending, onUploadAccessError }: {
-  busy: boolean; disabled: boolean
+export function AdminCreate({ busy, disabled, error, parent, onCreate, onClearError, onDirtyChange, onNavigate, onUploadPending, onUploadAccessError }: {
+  busy: boolean; disabled: boolean; parent?: EntityHierarchyLink
   error: { status: number | null; message: string; issues?: Issue[] } | null
   onCreate: (input: AdminManualCreateRequest) => void
   onClearError: () => void
@@ -93,6 +93,7 @@ export function AdminCreate({ busy, disabled, error, onCreate, onClearError, onD
   }
   function makeRequest(): AdminManualCreateRequest {
     return {
+      ...(parent ? { parentId: parent.id } : {}),
       entity: { slug: form.slug, kind: form.kind,
         placeKind: form.kind === 'PLACE' && form.placeKind !== '' ? form.placeKind : null,
         title: form.title.trim(), summary: form.summary.trim() || null, bodyMarkdown: form.bodyMarkdown,
@@ -146,15 +147,21 @@ export function AdminCreate({ busy, disabled, error, onCreate, onClearError, onD
     setReview(true)
   }
 
+  const backHref = parent ? '/admin/fiches/' + encodeURIComponent(parent.slug) : '/admin'
   return <div className="admin-create">
-    <a className="admin-back" href="/admin" onClick={(event) => onNavigate(event, '/admin')}>← Tableau de bord</a>
-    <div className="admin-page-heading"><p className="admin-eyebrow">Création éditoriale</p><h1>Nouvelle fiche</h1>
+    <a className="admin-back" href={backHref} onClick={event => onNavigate(event, backHref)}>
+      {parent ? '← Retour à la fiche parente' : '← Tableau de bord'}
+    </a>
+    <div className="admin-page-heading"><p className="admin-eyebrow">Création éditoriale</p>
+      <h1>{parent ? 'Nouvelle sous-fiche' : 'Nouvelle fiche'}</h1>
+      {parent && <p>Fiche parente <strong>{parent.title}</strong></p>}
       <p>La fiche sera créée en proposition, avec une Source, une preuve et une première Revision.</p></div>
     {error && <div className="admin-form-error" role="alert" tabIndex={-1} ref={errorRef}>{error.message}
       {error.status === 401 && <> Vos données restent affichées. <a href="/api/auth/discord/login">Se reconnecter avec Discord</a></>}
     </div>}
     {review ? <section className="admin-section admin-create-review"><h2>Vérifier avant création</h2>
       <dl><dt>Fiche</dt><dd>{form.title.trim()} · /{form.slug} · {form.kind}{form.kind === 'PLACE' ? ` / ${form.placeKind}` : ''}</dd>
+        {parent && <><dt>Fiche parente</dt><dd>{parent.title}</dd></>}
         <dt>Résumé</dt><dd>{form.summary.trim() || '—'}</dd>
         <dt>Contenu</dt><dd>{form.bodyMarkdown.length} caractères Markdown
           {form.bodyMarkdown && <details><summary>Lire le contenu</summary><pre>{form.bodyMarkdown}</pre></details>}</dd>
@@ -174,7 +181,7 @@ export function AdminCreate({ busy, disabled, error, onCreate, onClearError, onD
       <p className="admin-muted">Même avec une visibilité PUBLIC, la fiche restera absente du Codex public tant qu’elle n’est pas publiée.</p>
       <div className="admin-editor-actions"><button type="button" disabled={busy} onClick={() => setReview(false)}>Corriger</button>
         <button className="admin-primary-button" type="button" disabled={busy || disabled}
-          onClick={() => onCreate(makeRequest())}>{busy ? 'Création…' : 'Créer la fiche'}</button></div>
+          onClick={() => onCreate(makeRequest())}>{busy ? 'Création…' : parent ? 'Créer la sous-fiche' : 'Créer la fiche'}</button></div>
     </section> : <form onSubmit={proceed} noValidate>
       <section className="admin-section"><h2>Fiche</h2><div className="admin-editor-grid">
         <label>Titre<input id="entity.title" value={form.title} maxLength={200} {...field('entity.title')}

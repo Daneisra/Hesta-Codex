@@ -77,6 +77,10 @@ model Entity {
   updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
   publishedAt       DateTime?       @db.Timestamptz(3)
 
+  parentId          String?         @db.Uuid
+  parent            Entity?         @relation("EntityHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children          Entity[]        @relation("EntityHierarchy")
+
   outgoingRelations Relation[] @relation("RelationFrom")
   incomingRelations Relation[] @relation("RelationTo")
   evidence          Evidence[]
@@ -89,6 +93,7 @@ model Entity {
 
   @@index([kind, placeKind])
   @@index([status, visibility])
+  @@index([parentId])
 }
 
 enum ReadingPriority {

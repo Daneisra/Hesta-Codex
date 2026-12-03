@@ -11,6 +11,7 @@ import type {
 import { AdminApp } from './AdminApp'
 import { ReadingGuideIndex, ReadingGuideNavigation, ReadingGuidePage } from './ReadingGuide'
 import './ReadingGuide.css'
+import { EntityBreadcrumb, SubpageList } from './EntityHierarchy'
 const GraphPage = lazy(() => import('./GraphPage').then((module) => ({ default: module.GraphPage })))
 
 const kindOptions: { kind: EntityKind; label: string }[] = [
@@ -320,8 +321,10 @@ function EntityArticle({ entity, onNavigate }: { entity: EntityDetail; onNavigat
           <InternalLink href="/" onNavigate={onNavigate} className="back-link">
             <span aria-hidden="true">←</span> Retour à la bibliothèque
           </InternalLink>
+          {entity.hierarchy?.subpages.length ? <a href="#fiche-subpages-title" className="subpages-shortcut">Voir les sous-fiches <span aria-hidden="true">↓</span></a> : null}
           <a href="#relations" className="relations-shortcut">Voir les relations <span aria-hidden="true">↓</span></a>
         </div>
+        <EntityBreadcrumb ancestors={entity.hierarchy?.ancestors} title={entity.title} onNavigate={onNavigate} />
         <div className="entity-type-line">
           <span>{kindLabel(entity.kind)}</span>
           {entity.kind === 'PLACE' && entity.placeKind && <><span className="type-divider" aria-hidden="true">/</span><span>{placeLabels[entity.placeKind]}</span></>}
@@ -342,6 +345,10 @@ function EntityArticle({ entity, onNavigate }: { entity: EntityDetail; onNavigat
           <p className="muted-copy">Cette fiche ne contient pas encore de texte détaillé.</p>
         )}
       </div>
+      {entity.hierarchy?.subpages.length ? <section className="entity-subpages" aria-labelledby="fiche-subpages-title">
+        <h2 id="fiche-subpages-title" tabIndex={-1}>Sous-fiches</h2>
+        <SubpageList subpages={entity.hierarchy.subpages} onNavigate={onNavigate} />
+      </section> : null}
       <footer className="entity-footer">
         <span>Dernière mise à jour : {formatDate(entity.updatedAt)}</span>
       </footer>

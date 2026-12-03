@@ -41,6 +41,7 @@ export type CreationSource = z.infer<typeof creationSourceSchema>
 export type InitialEvidence = z.infer<typeof initialEvidenceSchema>
 
 export const manualCreateSchema = z.strictObject({
+  parentId: z.uuid().transform(id => id.toLowerCase()).optional(),
   entity,
   source: creationSourceSchema,
   evidence: initialEvidenceSchema,
